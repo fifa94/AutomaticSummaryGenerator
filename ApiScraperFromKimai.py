@@ -22,6 +22,7 @@ BEARER_TOKEN = os.getenv('KIMAI_API_TOKEN')
 OUTPUT_DIR = os.getenv('OUTPUT_DIR', '/app/output')
 USERNAME = "admin"
 HOURLY_RATE = 350  # Kč za hodinu
+ROUNDING_MINUTES = 15  # účtuje se každá započatá čtvrthodina
 
 # Identifikační údaje reportu — plní se z env (na serveru), v kódu jsou jen neutrální zástupné hodnoty
 WORKER_FULLNAME = os.getenv('REPORT_WORKER_FULLNAME', 'Jméno Příjmení')
@@ -108,74 +109,58 @@ class ApiScraperFromKimai:
     def process_timesheets(self, period_start=None, period_end=None):
         start_date, end_date = self._resolve_period(period_start, period_end)
 
-        current_date = datetime.now()
         timesheets = self.get_timesheets(begin=start_date, end=end_date)
         if timesheets is None:
             print("Nepodařilo se získat timesheety.")
             return None
 
         active_ids = self.get_active_activity_ids()
-        monthly_difference = 0
-        filtered = []
+        records = []
         for ts in timesheets:
-            begin_str = ts["begin"]
-            begin_dt = datetime.strptime(begin_str, "%Y-%m-%dT%H:%M:%S%z")
+            if not ts.get("end"):
+                continue  # běžící záznam ještě nemá konec
+            begin_dt = datetime.strptime(ts["begin"], "%Y-%m-%dT%H:%M:%S%z").replace(second=0)
+            end_dt = datetime.strptime(ts["end"], "%Y-%m-%dT%H:%M:%S%z").replace(second=0)
             activity_id = ts.get('activity', {}).get('id') if isinstance(ts.get('activity'), dict) else ts.get('activity')
-            if start_date <= begin_dt.date() <= end_date and ts.get('billable') is True and activity_id in active_ids:
-                from_time_unrounded = begin_dt.strftime("%H:%M")
-                to_time_unrounded = ts["end"] and datetime.strptime(ts["end"], "%Y-%m-%dT%H:%M:%S%z").strftime("%H:%M") or ""
-                from_time_rounded, from_minutes_difference = self.time_rounding(from_time_unrounded)
-                to_time_rounded, to_minutes_difference = self.time_rounding(to_time_unrounded)
-                monthly_difference += to_minutes_difference - from_minutes_difference
-                duration = datetime.strptime(to_time_rounded, '%H:%M') - datetime.strptime(from_time_rounded, '%H:%M')
-                total_minutes = int(duration.total_seconds() // 60)
-                duration_str = f"{total_minutes // 60}:{total_minutes % 60:02d}"
-                filtered.append({
-                    "Date": begin_dt,
-                    "From": from_time_rounded,
-                    "To": to_time_rounded,
-                    "Duration": duration_str
-                })
+            if (start_date <= begin_dt.date() <= end_date and ts.get('billable') is True
+                    and activity_id in active_ids and end_dt > begin_dt):
+                records.append((begin_dt, end_dt))
 
-        print("Zpracování dokončeno.")
+        # Seřadit záznamy od nejstaršího po nejmladší
+        records.sort()
 
-        # Seřadit záznamy od nejstaršího po nejmladší (řádek vyrovnání se přidává až na konec)
-        filtered.sort(key=lambda row: (row["Date"], row["From"]))
+        filtered = []
+        previous_end = previous_rounded_end = None
+        for begin_dt, end_dt in records:
+            from_time, to_time = self.round_record(begin_dt, end_dt)
+            # Navazující záznamy se zaokrouhlením nesmí překrýt
+            if previous_end is not None and previous_end <= begin_dt and from_time < previous_rounded_end:
+                to_time += previous_rounded_end - from_time
+                from_time = previous_rounded_end
+            previous_end, previous_rounded_end = end_dt, to_time
 
-        monthly_diff_obj = datetime.strptime("00:00", "%H:%M")
-        monthly_diff_obj += timedelta(minutes=monthly_difference)
-        if monthly_diff_obj.minute < 45:
-            monthly_diff_obj = monthly_diff_obj.replace(minute=45)
-        else:
-            monthly_diff_obj += timedelta(hours=1)
-            monthly_diff_obj = monthly_diff_obj.replace(minute=0)
-
-        # Řádek vyrovnání se přidá jen pokud je nějaká diferencia
-        if monthly_difference != 0:
-            from_time = datetime.strptime("12:00", "%H:%M")
-            to_time = from_time + timedelta(hours=monthly_diff_obj.hour, minutes=monthly_diff_obj.minute)
+            total_minutes = int((to_time - from_time).total_seconds() // 60)
             filtered.append({
-                "Date": current_date,
+                "Date": begin_dt,
                 "From": from_time.strftime("%H:%M"),
                 "To": to_time.strftime("%H:%M"),
-                "Duration": f"{monthly_diff_obj.hour}:{monthly_diff_obj.minute:02d}"
+                "Duration": f"{total_minutes // 60}:{total_minutes % 60:02d}"
             })
+
+        print("Zpracování dokončeno.")
         return filtered
 
-    def time_rounding(self, time_str):
-        time_obj = datetime.strptime(time_str, "%H:%M")
-        minutes = time_obj.minute
+    @staticmethod
+    def round_record(begin_dt, end_dt):
+        """Začátek na nejbližší čtvrthodinu, délka nahoru na každou započatou čtvrthodinu."""
+        begin_minutes = begin_dt.hour * 60 + begin_dt.minute
+        shift = (begin_minutes + ROUNDING_MINUTES // 2) // ROUNDING_MINUTES * ROUNDING_MINUTES - begin_minutes
+        from_time = begin_dt + timedelta(minutes=shift)
 
-        if minutes >= 55:
-            rounded_minutes = 0
-            time_obj += timedelta(hours=1)
-            minutes_difference = minutes - 60
-        else:
-            rounded_minutes = (minutes // 15) * 15
-            minutes_difference = minutes - rounded_minutes
+        minutes = int((end_dt - begin_dt).total_seconds() // 60)
+        rounded_minutes = -(-minutes // ROUNDING_MINUTES) * ROUNDING_MINUTES
+        return from_time, from_time + timedelta(minutes=rounded_minutes)
 
-        rounded_time = time_obj.replace(minute=rounded_minutes)
-        return rounded_time.strftime("%H:%M"), minutes_difference
 
 class DocumentGenerator:
     def __init__(self, data, hourly_rate):

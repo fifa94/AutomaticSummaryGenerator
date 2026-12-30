@@ -10,7 +10,7 @@ Webová aplikace pro správu a odesílání automatických měsíčních výkaz�
 - 👥 **Správa příjemců** - Přidávejte/odebírejte emailové adresy
 - 💰 **Hodinová sazba** - Nastavit si cenu za hodinu práce
 - 📜 **Historie** - Přehled všech odeslaných reportů
-- 🔄 **Zaokrouhlení** - Automatické zaokrouhlení na 15minut s vyrovnáním
+- 🔄 **Zaokrouhlení** - Délka každého záznamu se zaokrouhlí nahoru na započatou čtvrthodinu
 
 ## Tech Stack
 

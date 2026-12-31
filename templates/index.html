@@ -556,6 +556,70 @@
             font-size: 12px;
             margin-top: 2px;
         }
+
+        .rounding-comparison {
+            background: #f8f9fc;
+            border: 1px solid #e1e5f2;
+            border-radius: 6px;
+            padding: 14px;
+            margin-bottom: 16px;
+        }
+
+        .rounding-comparison-header {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 10px;
+            font-size: 13px;
+            color: #444;
+        }
+
+        .rounding-comparison table {
+            width: 100%;
+            border-collapse: collapse;
+            background: white;
+            border-radius: 4px;
+            overflow: hidden;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .rounding-comparison th,
+        .rounding-comparison td {
+            padding: 8px 10px;
+            border-bottom: 1px solid #e6e8f0;
+            font-size: 13px;
+        }
+
+        .rounding-comparison tr:last-child td {
+            border-bottom: none;
+        }
+
+        .rounding-comparison tr.is-selected {
+            background: #eef1ff;
+        }
+
+        .rounding-comparison tr.is-invalid {
+            background: #fff5f5;
+        }
+
+        .rounding-badges {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .status-selected {
+            background: #e0e7ff;
+            color: #3730a3;
+        }
+
+        .rounding-comparison-note {
+            margin-top: 8px;
+            font-size: 12px;
+            color: #666;
+        }
     </style>
 </head>
 <body>
@@ -656,11 +720,11 @@
                     📤 Odeslat report
                 </button>
 
-                <button class="btn-primary" style="width: 100%; margin-bottom: 10px; padding: 15px;" onclick="loadFullPreview()">
+                <button class="btn-primary" style="width: 100%; margin-bottom: 10px; padding: 15px;" onclick="loadFullPreview(this)">
                     👁️ Náhled finálního reportu
                 </button>
 
-                <button class="btn-primary" style="width: 100%; margin-bottom: 10px; padding: 15px;" onclick="loadPreview()">
+                <button class="btn-primary" style="width: 100%; margin-bottom: 10px; padding: 15px;" onclick="loadPreview(this)">
                     📋 Náhled dat z Kimai
                 </button>
 
@@ -821,9 +885,11 @@
                 if (!response.ok) throw new Error(result.error);
                 savedRounding = mode;
                 showAlert('✓ Způsob zaokrouhlení uložen', 'success');
+                return true;
             } catch (error) {
                 document.querySelector(`input[name="roundingMode"][value="${savedRounding}"]`).checked = true;
                 showAlert('Zaokrouhlení se nepodařilo uložit: ' + error.message, 'error');
+                return false;
             }
         }
 
@@ -976,20 +1042,118 @@
             }
         }
 
+        function escapeHtml(text) {
+            return String(text)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        function renderRoundingComparison(rounding, previewKind) {
+            if (!rounding || !rounding.variants) return '';
+
+            let html = '<div class="rounding-comparison">';
+            html += `<div class="rounding-comparison-header">
+                <span>Skutečně v Kimai: <strong>${rounding.raw_hours.toFixed(2)} h</strong></span>
+                <span>Režim: <strong>${escapeHtml(rounding.configured_mode_name)}</strong> · limit zaokrouhlení: max. +${rounding.max_overhead_pct} %</span>
+            </div>`;
+
+            if (rounding.limit_error) {
+                html += `<div class="alert alert-error" role="alert" style="margin-bottom: 10px;">⚠️ ${escapeHtml(rounding.limit_error)}</div>`;
+            }
+
+            html += '<div class="table-container"><table>';
+            html += '<thead><tr>'
+                + '<th scope="col">Varianta</th>'
+                + '<th scope="col">Hodiny</th>'
+                + '<th scope="col">Zaokrouhlení</th>'
+                + '<th scope="col">Částka</th>'
+                + '<th scope="col">Stav / Akce</th>'
+                + '</tr></thead><tbody>';
+
+            rounding.variants.forEach(v => {
+                const rowClasses = [];
+                if (v.is_selected) rowClasses.push('is-selected');
+                if (!v.within_limit) rowClasses.push('is-invalid');
+
+                let badges = '';
+                if (!v.within_limit) {
+                    badges += '<span class="status-badge status-failed">Překročen limit</span>';
+                } else if (v.is_best) {
+                    badges += '<span class="status-badge status-success">Nejvýhodnější</span>';
+                }
+                if (v.is_selected) {
+                    const label = rounding.configured_mode === 'auto' ? 'Zvoleno automaticky' : 'Zobrazeno';
+                    badges += `<span class="status-badge status-selected">${label}</span>`;
+                } else {
+                    badges += `<button type="button" class="btn-secondary btn-small" onclick="switchPreviewMode('${previewKind}', '${v.mode}')">Zobrazit</button>`;
+                }
+                if (v.within_limit && savedRounding !== v.mode) {
+                    badges += `<button type="button" class="btn-primary btn-small" onclick="applyRoundingFromPreview('${previewKind}', '${v.mode}')">Nastavit</button>`;
+                }
+
+                const sign = v.extra_hours >= 0 ? '+' : '';
+                html += `<tr class="${rowClasses.join(' ')}">
+                    <td><strong>${escapeHtml(v.name)}</strong></td>
+                    <td>${v.hours.toFixed(2)} h</td>
+                    <td>${sign}${v.extra_hours.toFixed(2)} h (${sign}${v.overhead_pct.toFixed(1)} %)</td>
+                    <td>${v.price.toFixed(2)} Kč</td>
+                    <td><div class="rounding-badges">${badges}</div></td>
+                </tr>`;
+            });
+
+            html += '</tbody></table></div>';
+
+            if (savedRounding !== 'auto') {
+                html += `<div class="rounding-comparison-note">
+                    Chceš vždy automaticky vybírat výhodnější platnou variantu?
+                    <button type="button" class="btn-secondary btn-small" style="margin-left: 6px;" onclick="applyRoundingFromPreview('${previewKind}', 'auto')">Přepnout na Automaticky</button>
+                </div>`;
+            } else if (rounding.configured_mode !== 'auto') {
+                html += `<div class="rounding-comparison-note">
+                    Zobrazen je dočasný náhled jiné varianty (uložený režim zůstává <strong>Automaticky nejvýhodnější</strong>).
+                    <button type="button" class="btn-secondary btn-small" style="margin-left: 6px;" onclick="switchPreviewMode('${previewKind}', 'auto')">Zpět na Automaticky</button>
+                </div>`;
+            }
+
+            html += '</div>';
+            return html;
+        }
+
+        function switchPreviewMode(previewKind, mode) {
+            if (previewKind === 'full') {
+                loadFullPreview(null, mode);
+            } else {
+                loadPreview(null, mode);
+            }
+        }
+
+        async function applyRoundingFromPreview(previewKind, mode) {
+            const radio = document.querySelector(`input[name="roundingMode"][value="${mode}"]`);
+            if (radio) radio.checked = true;
+            if (await saveRounding(mode)) {
+                switchPreviewMode(previewKind, mode);
+            }
+        }
+
         // Zobraz náhled dat
-        async function loadPreview() {
+        async function loadPreview(triggerBtn = null, modeOverride = null) {
             const p = getPeriod();
             if (!p) return;
-            const btn = event.target;
-            btn.disabled = true;
-            btn.textContent = 'Načítám...';
+            if (triggerBtn) {
+                triggerBtn.disabled = true;
+                triggerBtn.textContent = 'Načítám...';
+            }
 
             try {
-                const response = await fetch(`/api/preview?start=${p.start}&end=${p.end}`);
+                const modeQuery = modeOverride ? `&mode=${encodeURIComponent(modeOverride)}` : '';
+                const response = await fetch(`/api/preview?start=${p.start}&end=${p.end}${modeQuery}`);
                 const result = await response.json();
 
                 if (response.ok && result.data.length > 0) {
                     let html = '<h3>Náhled dat z Kimai:</h3>';
+                    html += renderRoundingComparison(result.rounding, 'simple');
                     html += '<table class="preview-table" style="width: 100%; margin-top: 15px;">';
                     html += '<tr><th>Datum</th><th>Od – Do</th><th>Hodiny</th></tr>';
 
@@ -1011,25 +1175,30 @@
             } catch (error) {
                 showAlert('Chyba: ' + error, 'error');
             } finally {
-                btn.disabled = false;
-                btn.textContent = '📋 Náhled dat z Kimai';
+                if (triggerBtn) {
+                    triggerBtn.disabled = false;
+                    triggerBtn.textContent = '📋 Náhled dat z Kimai';
+                }
             }
         }
 
         // Zobraz finální report
-        async function loadFullPreview() {
+        async function loadFullPreview(triggerBtn = null, modeOverride = null) {
             const p = getPeriod();
             if (!p) return;
-            const btn = event.target;
-            btn.disabled = true;
-            btn.textContent = 'Generuji náhled...';
+            if (triggerBtn) {
+                triggerBtn.disabled = true;
+                triggerBtn.textContent = 'Generuji náhled...';
+            }
 
             try {
-                const response = await fetch(`/api/preview-full?start=${p.start}&end=${p.end}`);
+                const modeQuery = modeOverride ? `&mode=${encodeURIComponent(modeOverride)}` : '';
+                const response = await fetch(`/api/preview-full?start=${p.start}&end=${p.end}${modeQuery}`);
                 const result = await response.json();
 
                 if (response.ok) {
                     const content = `
+                        ${renderRoundingComparison(result.rounding, 'full')}
                         <div class="report-summary">
                             <p>Celkový počet hodin: <strong>${result.worked_hours.toFixed(2)}</strong></p>
                             <p>Hodinová sazba: <strong>${result.hourly_rate.toFixed(2)} Kč</strong></p>
@@ -1046,8 +1215,10 @@
             } catch (error) {
                 showAlert('Chyba: ' + error, 'error');
             } finally {
-                btn.disabled = false;
-                btn.textContent = '👁️ Náhled finálního reportu';
+                if (triggerBtn) {
+                    triggerBtn.disabled = false;
+                    triggerBtn.textContent = '👁️ Náhled finálního reportu';
+                }
             }
         }
 
@@ -1081,7 +1252,7 @@
                 }
 
                 let html = '<div class="table-container"><table>';
-                html += '<tr><th>Datum</th><th>Stav</th><th>Příjemci</th><th>Soubor</th></tr>';
+                html += '<tr><th>Odesláno</th><th>Období</th><th>Stav</th><th>Příjemci</th><th>Soubor</th></tr>';
 
                 result.history.forEach(item => {
                     const date = new Date(item.sent_date).toLocaleString('cs-CZ');
@@ -1092,6 +1263,7 @@
 
                     html += `<tr>
                         <td>${date}</td>
+                        <td>${item.period_start ? `${formatDate(item.period_start)} – ${formatDate(item.period_end)}` : '-'}</td>
                         <td><span class="status-badge ${statusClass}">${statusText}</span></td>
                         <td>${item.recipients.join(', ')}</td>
                         <td>${item.file_name || '-'}</td>

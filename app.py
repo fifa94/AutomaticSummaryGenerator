@@ -7,13 +7,14 @@ from dotenv import load_dotenv, find_dotenv
 from apscheduler.schedulers.background import BackgroundScheduler
 from ApiScraperFromKimai import (
     ApiScraperFromKimai, DocumentGenerator, SendEmail,
+    RoundingLimitExceededError,
     WORKER_FULLNAME, WORKER_SIGNNAME, EMPLOYER_NAME, SUPERVISOR_NAME,
     AGREEMENT_NO, AGREEMENT_DATE, REPORT_CITY,
     PROJECT_TITLE, ROUNDING_MODES, activity_matches_project, get_sign_date,
 )
 from database import (
     get_config, save_config, get_report_history, add_report_history,
-    has_successful_send_this_month, save_rounding_mode,
+    save_rounding_mode, was_period_sent,
 )
 
 load_dotenv(find_dotenv())
@@ -97,8 +98,45 @@ def parse_period(start_str, end_str):
     return start, end
 
 def no_data_message(scraper, period_start, period_end):
-    start, end = scraper._resolve_period(period_start, period_end)
+    start, end = scraper.resolve_period(period_start, period_end)
     return f"Žádné záznamy v Kimai za období {start:%d.%m.%Y} – {end:%d.%m.%Y}"
+
+def resolve_preview_mode(config):
+    """Vrátí zvolený režim zaokrouhlení z query parametru ?mode=, nebo výchozí z konfigurace."""
+    requested = request.args.get('mode')
+    if not requested:
+        return config['rounding_mode']
+    if requested not in ROUNDING_MODES:
+        raise ValueError(f'Neznámý způsob zaokrouhlení: {requested}')
+    return requested
+
+def serialize_rounding_comparison(evaluation, hourly_rate):
+    """Připraví srovnání variant zaokrouhlení pro JSON odpověď náhledů."""
+    variants = []
+    for v in evaluation['variants']:
+        variants.append({
+            'mode': v['mode'],
+            'name': v['name'],
+            'hours': round(v['rounded_hours'], 2),
+            'extra_hours': round(v['extra_hours'], 2),
+            'overhead_pct': v['overhead_pct'],
+            'price': round(v['rounded_hours'] * hourly_rate, 2),
+            'within_limit': v['within_limit'],
+            'is_best': v['mode'] == evaluation['best_valid_mode'],
+            'is_selected': v['mode'] == evaluation['selected_mode'],
+        })
+    return {
+        'configured_mode': evaluation['configured_mode'],
+        'configured_mode_name': ROUNDING_MODES[evaluation['configured_mode']][0],
+        'selected_mode': evaluation['selected_mode'],
+        'selected_mode_name': ROUNDING_MODES[evaluation['selected_mode']][0],
+        'best_valid_mode': evaluation['best_valid_mode'],
+        'raw_hours': round(evaluation['raw_hours'], 2),
+        'max_overhead_pct': evaluation['max_overhead_pct'],
+        'within_limit': evaluation['within_limit'],
+        'limit_error': evaluation['limit_error'],
+        'variants': variants,
+    }
 
 def generate_and_send_report(period_start=None, period_end=None):
     """Vygeneruje a odešle report příjemcům z konfigurace.
@@ -106,22 +144,27 @@ def generate_and_send_report(period_start=None, period_end=None):
     Vrací (success: bool, message: str). Zapisuje záznam do historie.
     """
     config = get_config()
+    period = ApiScraperFromKimai.resolve_period(period_start, period_end)
 
     if not config['recipients']:
-        add_report_history([], 'failed', error_message='Nejsou nastaveni příjemci')
+        add_report_history([], 'failed', error_message='Nejsou nastaveni příjemci', period=period)
         return False, 'Nejsou nastaveni příjemci'
 
     active_host = get_active_host()
     if not active_host:
-        add_report_history(config['recipients'], 'failed', error_message='Nelze se připojit k Kimai')
+        add_report_history(config['recipients'], 'failed', error_message='Nelze se připojit k Kimai', period=period)
         return False, 'Nelze se připojit k Kimai'
 
     scraper = ApiScraperFromKimai(active_host, BEARER_TOKEN, 'admin', config['rounding_mode'])
-    data = scraper.process_timesheets(period_start=period_start, period_end=period_end)
+    try:
+        data = scraper.process_timesheets(*period)
+    except RoundingLimitExceededError as e:
+        add_report_history(config['recipients'], 'failed', error_message=str(e), period=period)
+        return False, str(e)
 
     if not data:
-        message = no_data_message(scraper, period_start, period_end)
-        add_report_history(config['recipients'], 'failed', error_message=message)
+        message = no_data_message(scraper, *period)
+        add_report_history(config['recipients'], 'failed', error_message=message, period=period)
         return False, message
 
     document = DocumentGenerator(data, config['hourly_rate'])
@@ -129,14 +172,14 @@ def generate_and_send_report(period_start=None, period_end=None):
     file_name = document.get_file_name()
 
     if not file_name:
-        add_report_history(config['recipients'], 'failed', error_message='Nepodařilo se vytvořit dokument')
+        add_report_history(config['recipients'], 'failed', error_message='Nepodařilo se vytvořit dokument', period=period)
         return False, 'Nepodařilo se vytvořit dokument'
 
     smtp_user = os.getenv('SMTP_USER')
     smtp_pass = os.getenv('SMTP_PASS')
 
     if not (smtp_user and smtp_pass):
-        add_report_history(config['recipients'], 'failed', error_message='SMTP není konfigurován')
+        add_report_history(config['recipients'], 'failed', error_message='SMTP není konfigurován', period=period)
         return False, 'SMTP není konfigurován'
 
     email = SendEmail("smtp.gmail.com", 587, smtp_user, smtp_pass)
@@ -145,10 +188,10 @@ def generate_and_send_report(period_start=None, period_end=None):
         if not email.send_email(file_name, recipient):
             add_report_history(config['recipients'], 'partial_failed',
                                file_name=os.path.basename(file_name),
-                               error_message=f'Selhání při odeslání {recipient}')
+                               error_message=f'Selhání při odeslání {recipient}', period=period)
             return False, f'Selhání při odeslání {recipient}'
 
-    add_report_history(config['recipients'], 'success', file_name=os.path.basename(file_name))
+    add_report_history(config['recipients'], 'success', file_name=os.path.basename(file_name), period=period)
     return True, os.path.basename(file_name)
 
 def seed_config_from_env():
@@ -175,11 +218,12 @@ def scheduled_check():
         return
     if now.strftime('%H:%M') != config['schedule_time']:
         return
-    if has_successful_send_this_month():
-        print("Report už byl tento měsíc odeslán — přeskakuji.")
+    start, end = ApiScraperFromKimai.resolve_period()
+    if was_period_sent(start, end):
+        print(f"Report za {start:%d.%m.%Y} – {end:%d.%m.%Y} už byl odeslán — přeskakuji.")
         return
     print(f"Plánované odeslání reportu v {now.strftime('%d.%m.%Y %H:%M')}")
-    success, message = generate_and_send_report()
+    success, message = generate_and_send_report(start, end)
     print(f"Výsledek plánovaného odeslání: {success} — {message}")
 
 @app.route('/')
@@ -230,21 +274,23 @@ def save_rounding_api():
 
 @app.route('/api/preview', methods=['GET'])
 def preview_report():
-    """Vrátí data pro náhled."""
+    """Vrátí data pro náhled včetně srovnání variant zaokrouhlení."""
     try:
+        config = get_config()
         period_start, period_end = parse_period(request.args.get('start'), request.args.get('end'))
+        mode = resolve_preview_mode(config)
         active_host = get_active_host()
         if not active_host:
             return jsonify({'error': 'Nelze se připojit k Kimai'}), 500
 
-        scraper = ApiScraperFromKimai(active_host, BEARER_TOKEN, 'admin', get_config()['rounding_mode'])
-        data = scraper.process_timesheets(period_start=period_start, period_end=period_end)
+        scraper = ApiScraperFromKimai(active_host, BEARER_TOKEN, 'admin', mode)
+        evaluation = scraper.evaluate_timesheets(period_start=period_start, period_end=period_end)
 
-        if not data:
+        if not evaluation:
             return jsonify({'error': no_data_message(scraper, period_start, period_end)}), 404
 
         preview_data = []
-        for row in data:
+        for row in evaluation['rows']:
             preview_data.append({
                 'date': row['Date'].strftime('%d.%m.%Y'),
                 'from': row['From'],
@@ -252,26 +298,34 @@ def preview_report():
                 'duration': row['Duration']
             })
 
-        return jsonify({'data': preview_data})
+        return jsonify({
+            'data': preview_data,
+            'rounding': serialize_rounding_comparison(evaluation, config['hourly_rate']),
+        })
 
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
 @app.route('/api/preview-full', methods=['GET'])
 def preview_full_report():
-    """Vrátí kompletní HTML náhled reportu."""
+    """Vrátí kompletní HTML náhled reportu včetně srovnání variant zaokrouhlení."""
     try:
         config = get_config()
         period_start, period_end = parse_period(request.args.get('start'), request.args.get('end'))
+        mode = resolve_preview_mode(config)
         active_host = get_active_host()
         if not active_host:
             return jsonify({'error': 'Nelze se připojit k Kimai'}), 500
 
-        scraper = ApiScraperFromKimai(active_host, BEARER_TOKEN, 'admin', config['rounding_mode'])
-        data = scraper.process_timesheets(period_start=period_start, period_end=period_end)
+        scraper = ApiScraperFromKimai(active_host, BEARER_TOKEN, 'admin', mode)
+        evaluation = scraper.evaluate_timesheets(period_start=period_start, period_end=period_end)
 
-        if not data:
+        if not evaluation:
             return jsonify({'error': no_data_message(scraper, period_start, period_end)}), 404
+
+        data = evaluation['rows']
 
         heading_month = CZECH_MONTHS[data[0]["Date"].month]
         doc_year = data[0]["Date"].year
@@ -415,9 +469,12 @@ def preview_full_report():
             'html': html,
             'worked_hours': worked_hours,
             'total_price': total_price,
-            'hourly_rate': config['hourly_rate']
+            'hourly_rate': config['hourly_rate'],
+            'rounding': serialize_rounding_comparison(evaluation, config['hourly_rate']),
         })
 
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -479,7 +536,7 @@ def debug_timesheets():
             return jsonify({'error': 'Nelze se připojit k Kimai'}), 500
 
         scraper = ApiScraperFromKimai(active_host, BEARER_TOKEN, 'admin')
-        start_date, end_date = scraper._resolve_period(period_start, period_end)
+        start_date, end_date = scraper.resolve_period(period_start, period_end)
         active_ids = scraper.get_active_activity_ids()
         raw_filtered = scraper.get_timesheets(begin=start_date, end=end_date)
         raw_all = scraper.get_timesheets()

@@ -24,9 +24,16 @@ OUTPUT_DIR = os.getenv('OUTPUT_DIR', '/app/output')
 USERNAME = "admin"
 HOURLY_RATE = 350  # Kč za hodinu
 ROUNDING_MINUTES = 15
+# Maximální povolené navýšení ze zaokrouhlení vůči skutečně odpracovanému času (1/3 = 33,3 %)
+MAX_ROUNDING_OVERHEAD_RATIO = 1 / 3
+CONCRETE_ROUNDING_MODES = ('settlement', 'up')
 
 # Způsoby zaokrouhlení nabízené v UI: klíč -> (název, popis)
 ROUNDING_MODES = {
+    'auto': (
+        'Automaticky nejvýhodnější',
+        'Porovná oba způsoby a vybere ten s více hodinami, který nepřekročí limit zaokrouhlení (+33 % oproti skutečnosti).',
+    ),
     'settlement': (
         'S měsíčním vyrovnáním',
         'Začátek i konec se zaokrouhlí dolů na čtvrthodinu (od 55. minuty na celou hodinu) '
@@ -37,7 +44,11 @@ ROUNDING_MODES = {
         'Délka každého záznamu se zaokrouhlí nahoru na započatou čtvrthodinu.',
     ),
 }
-DEFAULT_ROUNDING_MODE = 'settlement'
+DEFAULT_ROUNDING_MODE = 'auto'
+
+
+class RoundingLimitExceededError(ValueError):
+    """Zaokrouhlení překročilo povolený limit oproti skutečně odpracovanému času."""
 
 # Identifikační údaje reportu — plní se z env (na serveru), v kódu jsou jen neutrální zástupné hodnoty
 WORKER_FULLNAME = os.getenv('REPORT_WORKER_FULLNAME', 'Jméno Příjmení')
@@ -111,7 +122,8 @@ class ApiScraperFromKimai:
             return None
         return response.json()
 
-    def _resolve_period(self, period_start, period_end):
+    @staticmethod
+    def resolve_period(period_start=None, period_end=None):
         """Vrátí (start_date, end_date) jako date. Bez zadání = celý minulý měsíc."""
         if period_start is not None and period_end is not None:
             return period_start, period_end
@@ -132,13 +144,14 @@ class ApiScraperFromKimai:
             last_day = (datetime(first_day.year, first_day.month + 1, 1) - timedelta(days=1)).date()
         return first_day, last_day
 
-    def process_timesheets(self, period_start=None, period_end=None):
-        start_date, end_date = self._resolve_period(period_start, period_end)
+    def _fetch_records(self, period_start=None, period_end=None):
+        """Stáhne a odfiltruje platné záznamy z Kimai. Vrací (records | None, start_date, end_date)."""
+        start_date, end_date = self.resolve_period(period_start, period_end)
 
         timesheets = self.get_timesheets(begin=start_date, end=end_date)
         if timesheets is None:
             print("Nepodařilo se získat timesheety.")
-            return None
+            return None, start_date, end_date
 
         active_ids = self.get_active_activity_ids()
         records = []
@@ -154,14 +167,103 @@ class ApiScraperFromKimai:
 
         # Seřadit záznamy od nejstaršího po nejmladší
         records.sort()
+        return records, start_date, end_date
 
-        if self.rounding_mode == 'settlement':
-            filtered = self._round_with_settlement(records)
+    @staticmethod
+    def _row_minutes(row):
+        hours, minutes = row["Duration"].split(":")
+        return int(hours) * 60 + int(minutes)
+
+    def _evaluate_mode(self, mode, records, settlement_date=None):
+        """Spočítá výsledek jedné konkrétní varianty zaokrouhlení a ověří limit navýšení."""
+        raw_minutes = sum(int((end_dt - begin_dt).total_seconds() // 60) for begin_dt, end_dt in records)
+        if mode == 'settlement':
+            rows = self._round_with_settlement(records, settlement_date=settlement_date)
         else:
-            filtered = self._round_up(records)
+            rows = self._round_up(records)
+
+        rounded_minutes = sum(self._row_minutes(r) for r in rows)
+        extra_minutes = rounded_minutes - raw_minutes
+        overhead_ratio = (extra_minutes / raw_minutes) if raw_minutes > 0 else 0.0
+        within_limit = raw_minutes == 0 or overhead_ratio <= MAX_ROUNDING_OVERHEAD_RATIO + 1e-9
+
+        return {
+            'mode': mode,
+            'name': ROUNDING_MODES[mode][0],
+            'rows': rows,
+            'raw_minutes': raw_minutes,
+            'rounded_minutes': rounded_minutes,
+            'extra_minutes': extra_minutes,
+            'raw_hours': raw_minutes / 60,
+            'rounded_hours': rounded_minutes / 60,
+            'extra_hours': extra_minutes / 60,
+            'overhead_pct': round(overhead_ratio * 100, 1),
+            'within_limit': within_limit,
+        }
+
+    def evaluate_records(self, records, settlement_date=None):
+        """Porovná všechny varianty zaokrouhlení, vybere aktivní a vyhodnotí bezpečnostní limit."""
+        variants = [self._evaluate_mode(mode, records, settlement_date=settlement_date)
+                    for mode in CONCRETE_ROUNDING_MODES]
+        variants_by_mode = {v['mode']: v for v in variants}
+
+        valid_variants = [v for v in variants if v['within_limit']]
+        best_valid = max(valid_variants, key=lambda v: (v['rounded_minutes'], v['mode'] == 'up')) if valid_variants else None
+
+        if self.rounding_mode == 'auto':
+            selected = best_valid or min(variants, key=lambda v: v['extra_minutes'])
+        else:
+            selected = variants_by_mode[self.rounding_mode]
+
+        max_pct = round(MAX_ROUNDING_OVERHEAD_RATIO * 100)
+        limit_error = None
+        if not selected['within_limit']:
+            if self.rounding_mode == 'auto':
+                limit_error = (
+                    f"Žádná varianta zaokrouhlení neprošla kontrolou (max. +{max_pct} % "
+                    f"ze skutečných {selected['raw_hours']:.2f} h). Odeslání je zablokováno."
+                )
+            else:
+                limit_error = (
+                    f"Zaokrouhlení „{selected['name']}“ přidává +{selected['extra_hours']:.2f} h "
+                    f"(+{selected['overhead_pct']:.1f} %), což překračuje limit {max_pct} % "
+                    f"ze skutečných {selected['raw_hours']:.2f} h. Odeslání je zablokováno."
+                )
+
+        return {
+            'configured_mode': self.rounding_mode,
+            'selected_mode': selected['mode'],
+            'best_valid_mode': best_valid['mode'] if best_valid else None,
+            'raw_minutes': selected['raw_minutes'],
+            'raw_hours': selected['raw_hours'],
+            'max_overhead_pct': max_pct,
+            'within_limit': selected['within_limit'],
+            'limit_error': limit_error,
+            'rows': selected['rows'],
+            'variants': variants,
+        }
+
+    def evaluate_timesheets(self, period_start=None, period_end=None):
+        """Stáhne záznamy a vrátí kompletní porovnání variant zaokrouhlení (nebo None bez dat)."""
+        records, _, end_date = self._fetch_records(period_start, period_end)
+        if not records:
+            return None
+        return self.evaluate_records(records, settlement_date=end_date)
+
+    def process_timesheets(self, period_start=None, period_end=None, enforce_limit=True):
+        records, _, end_date = self._fetch_records(period_start, period_end)
+        if records is None:
+            return None
+        if not records:
+            print("Zpracování dokončeno.")
+            return []
+
+        evaluation = self.evaluate_records(records, settlement_date=end_date)
+        if enforce_limit and not evaluation['within_limit']:
+            raise RoundingLimitExceededError(evaluation['limit_error'])
 
         print("Zpracování dokončeno.")
-        return filtered
+        return evaluation['rows']
 
     @staticmethod
     def _make_row(date, from_time, to_time):
@@ -187,7 +289,7 @@ class ApiScraperFromKimai:
             rows.append(self._make_row(begin_dt, from_time, to_time))
         return rows
 
-    def _round_with_settlement(self, records):
+    def _round_with_settlement(self, records, settlement_date=None):
         """Zaokrouhlí začátek i konec a ztracené minuty přičte jedním řádkem na konci."""
         rows = []
         difference = 0
@@ -198,12 +300,16 @@ class ApiScraperFromKimai:
             rows.append(self._make_row(begin_dt, from_time, to_time))
 
         # Záporný rozdíl = zaokrouhlením se nic neztratilo, není co přičítat
-        if difference > 0:
+        if difference > 0 and records:
             hours, minutes = divmod(difference, 60)
             settlement = timedelta(hours=hours, minutes=45) if minutes < 45 else timedelta(hours=hours + 1)
-            now = datetime.now()
-            noon = now.replace(hour=12, minute=0, second=0, microsecond=0)
-            rows.append(self._make_row(now, noon, noon + settlement))
+            if settlement_date is not None:
+                noon = datetime(settlement_date.year, settlement_date.month, settlement_date.day, 12, 0)
+            else:
+                last_record = records[-1][0]
+                last_day = calendar.monthrange(last_record.year, last_record.month)[1]
+                noon = last_record.replace(day=last_day, hour=12, minute=0, second=0, microsecond=0)
+            rows.append(self._make_row(noon, noon, noon + settlement))
         return rows
 
     @staticmethod
@@ -394,7 +500,11 @@ if __name__ == "__main__":
     scraper = ApiScraperFromKimai(active_host, BEARER_TOKEN, USERNAME)
     ACTIVITIES_URL = ACTIVITIES_URL or f"{active_host}/api/activities"
 
-    data = scraper.process_timesheets()
+    try:
+        data = scraper.process_timesheets()
+    except RoundingLimitExceededError as e:
+        print(f"Kontrola zaokrouhlení selhala: {e}")
+        raise SystemExit(1)
     if not data:
         print("Nepodařilo se získat data z Kimai — končím s chybou.")
         raise SystemExit(1)

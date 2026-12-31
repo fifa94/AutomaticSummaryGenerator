@@ -6,13 +6,14 @@ Webová aplikace pro správu a odesílání automatických měsíčních výkaz�
 
 - 📊 **Webové UI** - Moderní interface pro správu reportů
 - 📋 **Náhled reportu** - Vidíte přesně jak bude výkaz vypadat
-- 📅 **Plánování** - Nastavte den a čas odesílání
+- 📅 **Plánování** - Nastavte den a čas odesílání; měsíc, který už byl celý odeslán ručně, se automaticky znovu neposílá
 - 👥 **Správa příjemců** - Přidávejte/odebírejte emailové adresy
 - 💰 **Hodinová sazba** - Nastavit si cenu za hodinu práce
 - 📜 **Historie** - Přehled všech odeslaných reportů
 - 🗓️ **Volba období** - Minulý/tento měsíc, listování po měsících nebo vlastní rozsah
-- 🔄 **Zaokrouhlení** - Na čtvrthodiny, způsob se volí v *Nastavení → Další možnosti*:
-  - *S měsíčním vyrovnáním* (výchozí) - začátek i konec dolů na čtvrthodinu, chybějící minuty jedním řádkem na konci
+- 🔄 **Zaokrouhlení** - Na čtvrthodiny s kontrolou proti přestřelení (max. +33 % oproti skutečně odpracovanému času), způsob se volí v *Nastavení → Další možnosti* a náhled zobrazuje srovnání variant:
+  - *Automaticky nejvýhodnější* (výchozí) - porovná oba způsoby a vybere výhodnější platnou variantu (při překročení limitu u všech variant odeslání zablokuje)
+  - *S měsíčním vyrovnáním* - začátek i konec dolů na čtvrthodinu, chybějící minuty jedním řádkem na konci vykazovaného měsíce
   - *Nahoru po záznamech* - délka každého záznamu nahoru na započatou čtvrthodinu
 
 ## Tech Stack

@@ -2,7 +2,7 @@ import sqlite3
 import os
 from datetime import datetime
 from pathlib import Path
-from ApiScraperFromKimai import DEFAULT_ROUNDING_MODE, ROUNDING_MODES
+from ApiScraperFromKimai import CZECH_MONTHS, DEFAULT_ROUNDING_MODE, ROUNDING_MODES
 
 DB_PATH = Path(os.getenv('CONFIG_DB_PATH', 'report_config.db'))
 
@@ -42,6 +42,13 @@ def init_db():
         c.execute('ALTER TABLE config ADD COLUMN rounding_mode TEXT')
     except sqlite3.OperationalError:
         pass  # Sloupec už existuje
+
+    # Vykazované období (YYYY-MM-DD); u starších záznamů chybí
+    for column in ('period_start', 'period_end'):
+        try:
+            c.execute(f'ALTER TABLE report_history ADD COLUMN {column} TEXT')
+        except sqlite3.OperationalError:
+            pass  # Sloupec už existuje
 
     conn.commit()
     conn.close()
@@ -97,17 +104,20 @@ def save_rounding_mode(rounding_mode):
     save_config(config['schedule_day'], config['schedule_time'], config['recipients'],
                 config['enabled'], config['hourly_rate'], rounding_mode)
 
-def add_report_history(recipients, status, file_name=None, error_message=None):
-    """Přidá záznam do historie."""
+def add_report_history(recipients, status, file_name=None, error_message=None, period=(None, None)):
+    """Přidá záznam do historie. period = (start_date, end_date) vykazovaného období."""
     init_db()
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
 
     recipients_str = ';'.join(recipients) if recipients else ''
 
-    c.execute('''INSERT INTO report_history (sent_date, recipients, status, file_name, error_message)
-                 VALUES (?, ?, ?, ?, ?)''',
-              (datetime.now(), recipients_str, status, file_name, error_message))
+    period_start, period_end = (day.isoformat() if day else None for day in period)
+
+    c.execute('''INSERT INTO report_history
+                 (sent_date, recipients, status, file_name, error_message, period_start, period_end)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)''',
+              (datetime.now(), recipients_str, status, file_name, error_message, period_start, period_end))
 
     conn.commit()
     conn.close()
@@ -117,7 +127,7 @@ def get_report_history(limit=20):
     init_db()
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    c.execute('''SELECT id, sent_date, recipients, status, file_name, error_message
+    c.execute('''SELECT id, sent_date, recipients, status, file_name, error_message, period_start, period_end
                  FROM report_history
                  ORDER BY sent_date DESC
                  LIMIT ?''', (limit,))
@@ -132,21 +142,28 @@ def get_report_history(limit=20):
             'recipients': row[2].split(';') if row[2] else [],
             'status': row[3],
             'file_name': row[4],
-            'error_message': row[5]
+            'error_message': row[5],
+            'period_start': row[6],
+            'period_end': row[7]
         })
 
     return history
 
-def has_successful_send_this_month():
-    """Vrátí True, pokud už byl tento kalendářní měsíc úspěšně odeslán report."""
+def was_period_sent(start, end):
+    """Vrátí True, pokud už byl úspěšně odeslán (ručně i automaticky) report pokrývající celé období."""
     init_db()
-    now = datetime.now()
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    c.execute('''SELECT COUNT(*) FROM report_history
-                 WHERE status = 'success'
-                 AND strftime('%Y-%m', sent_date) = ?''',
-              (now.strftime('%Y-%m'),))
-    count = c.fetchone()[0]
+    c.execute("SELECT period_start, period_end, file_name FROM report_history WHERE status = 'success'")
+    rows = c.fetchall()
     conn.close()
-    return count > 0
+
+    # Starší záznamy období nemají, měsíc se u nich pozná z názvu souboru
+    file_suffix = f'_{CZECH_MONTHS[start.month]}_{start.year}.docx'
+    for period_start, period_end, file_name in rows:
+        if period_start and period_end:
+            if period_start <= start.isoformat() and period_end >= end.isoformat():
+                return True
+        elif (file_name or '').endswith(file_suffix):
+            return True
+    return False

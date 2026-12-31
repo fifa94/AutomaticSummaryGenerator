@@ -27,17 +27,17 @@ ROUNDING_MINUTES = 15
 
 # Způsoby zaokrouhlení nabízené v UI: klíč -> (název, popis)
 ROUNDING_MODES = {
-    'up': (
-        'Nahoru po záznamech',
-        'Délka každého záznamu se zaokrouhlí nahoru na započatou čtvrthodinu.',
-    ),
     'settlement': (
         'S měsíčním vyrovnáním',
         'Začátek i konec se zaokrouhlí dolů na čtvrthodinu (od 55. minuty na celou hodinu) '
         'a chybějící minuty se přičtou jedním řádkem na konci výkazu.',
     ),
+    'up': (
+        'Nahoru po záznamech',
+        'Délka každého záznamu se zaokrouhlí nahoru na započatou čtvrthodinu.',
+    ),
 }
-DEFAULT_ROUNDING_MODE = 'up'
+DEFAULT_ROUNDING_MODE = 'settlement'
 
 # Identifikační údaje reportu — plní se z env (na serveru), v kódu jsou jen neutrální zástupné hodnoty
 WORKER_FULLNAME = os.getenv('REPORT_WORKER_FULLNAME', 'Jméno Příjmení')

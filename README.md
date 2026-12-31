@@ -12,8 +12,8 @@ Webová aplikace pro správu a odesílání automatických měsíčních výkaz�
 - 📜 **Historie** - Přehled všech odeslaných reportů
 - 🗓️ **Volba období** - Minulý/tento měsíc, listování po měsících nebo vlastní rozsah
 - 🔄 **Zaokrouhlení** - Na čtvrthodiny, způsob se volí v *Nastavení → Další možnosti*:
-  - *Nahoru po záznamech* (výchozí) - délka každého záznamu nahoru na započatou čtvrthodinu
-  - *S měsíčním vyrovnáním* - začátek i konec dolů na čtvrthodinu, chybějící minuty jedním řádkem na konci
+  - *S měsíčním vyrovnáním* (výchozí) - začátek i konec dolů na čtvrthodinu, chybějící minuty jedním řádkem na konci
+  - *Nahoru po záznamech* - délka každého záznamu nahoru na započatou čtvrthodinu
 
 ## Tech Stack
 

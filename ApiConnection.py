@@ -11,7 +11,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 API_KEY = os.getenv('KIMAI_API_TOKEN')
 
 TEST_URLS = [
-    "http://192.168.100.8:8001",
+    "http://192.168.100.10:8001",
     "http://192.168.191.211:8001",
 ]
 

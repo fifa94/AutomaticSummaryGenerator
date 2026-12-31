@@ -10,11 +10,11 @@ from dotenv import load_dotenv, find_dotenv
 
 load_dotenv(find_dotenv())
 URL_LIST = [
-    "http://192.168.100.8:8001",
+    "http://192.168.100.10:8001",
     "http://192.168.191.211:8001"
 ]
-#API_URL = os.getenv('KIMAI_API_URL', 'http://192.168.100.8:8001/api/timesheets')
-#ACTIVITIES_URL = os.getenv('KIMAI_ACTIVITIES_URL', 'http://192.168.100.8:8001/api/activities')
+#API_URL = os.getenv('KIMAI_API_URL', 'http://192.168.100.10:8001/api/timesheets')
+#ACTIVITIES_URL = os.getenv('KIMAI_ACTIVITIES_URL', 'http://192.168.100.10:8001/api/activities')
 API_URL = os.getenv('KIMAI_API_URL')
 ACTIVITIES_URL = os.getenv('KIMAI_ACTIVITIES_URL')
 # Prázdné = všechny viditelné aktivity

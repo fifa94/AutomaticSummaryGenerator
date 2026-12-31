@@ -37,7 +37,7 @@ def get_kimai_hosts():
             if base.endswith(suffix):
                 base = base[:-len(suffix)]
         hosts.append(base.rstrip('/'))
-    hosts += ["http://192.168.100.8:8001", "http://192.168.191.211:8001"]
+    hosts += ["http://192.168.100.10:8001", "http://192.168.191.211:8001"]
     seen, result = set(), []
     for h in hosts:
         if h and h not in seen:

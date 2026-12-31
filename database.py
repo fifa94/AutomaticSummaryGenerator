@@ -2,6 +2,7 @@ import sqlite3
 import os
 from datetime import datetime
 from pathlib import Path
+from ApiScraperFromKimai import DEFAULT_ROUNDING_MODE, ROUNDING_MODES
 
 DB_PATH = Path(os.getenv('CONFIG_DB_PATH', 'report_config.db'))
 
@@ -37,6 +38,11 @@ def init_db():
     except sqlite3.OperationalError:
         pass  # Sloupec už existuje
 
+    try:
+        c.execute('ALTER TABLE config ADD COLUMN rounding_mode TEXT')
+    except sqlite3.OperationalError:
+        pass  # Sloupec už existuje
+
     conn.commit()
     conn.close()
 
@@ -45,7 +51,7 @@ def get_config():
     init_db()
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    c.execute('SELECT schedule_day, schedule_time, recipients, enabled, hourly_rate FROM config LIMIT 1')
+    c.execute('SELECT schedule_day, schedule_time, recipients, enabled, hourly_rate, rounding_mode FROM config LIMIT 1')
     result = c.fetchone()
     conn.close()
 
@@ -55,18 +61,22 @@ def get_config():
             'schedule_time': result[1],
             'recipients': result[2].split(';') if result[2] else [],
             'enabled': bool(result[3]),
-            'hourly_rate': result[4] if result[4] else 350
+            'hourly_rate': result[4] if result[4] else 350,
+            'rounding_mode': result[5] if result[5] in ROUNDING_MODES else DEFAULT_ROUNDING_MODE
         }
     return {
         'schedule_day': 1,
         'schedule_time': '08:00',
         'recipients': [],
         'enabled': True,
-        'hourly_rate': 350
+        'hourly_rate': 350,
+        'rounding_mode': DEFAULT_ROUNDING_MODE
     }
 
-def save_config(schedule_day, schedule_time, recipients, enabled, hourly_rate=350):
-    """Uloží konfiguraci."""
+def save_config(schedule_day, schedule_time, recipients, enabled, hourly_rate=350, rounding_mode=None):
+    """Uloží konfiguraci. Bez rounding_mode zůstane nastavené dosavadní zaokrouhlení."""
+    if rounding_mode is None:
+        rounding_mode = get_config()['rounding_mode']
     init_db()
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
@@ -74,12 +84,18 @@ def save_config(schedule_day, schedule_time, recipients, enabled, hourly_rate=35
     recipients_str = ';'.join(recipients) if recipients else ''
 
     c.execute('DELETE FROM config')
-    c.execute('''INSERT INTO config (schedule_day, schedule_time, recipients, enabled, hourly_rate, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?)''',
-              (schedule_day, schedule_time, recipients_str, int(enabled), hourly_rate, datetime.now()))
+    c.execute('''INSERT INTO config (schedule_day, schedule_time, recipients, enabled, hourly_rate, rounding_mode, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)''',
+              (schedule_day, schedule_time, recipients_str, int(enabled), hourly_rate, rounding_mode, datetime.now()))
 
     conn.commit()
     conn.close()
+
+def save_rounding_mode(rounding_mode):
+    """Změní jen způsob zaokrouhlení, zbytek konfigurace nechá být."""
+    config = get_config()
+    save_config(config['schedule_day'], config['schedule_time'], config['recipients'],
+                config['enabled'], config['hourly_rate'], rounding_mode)
 
 def add_report_history(recipients, status, file_name=None, error_message=None):
     """Přidá záznam do historie."""

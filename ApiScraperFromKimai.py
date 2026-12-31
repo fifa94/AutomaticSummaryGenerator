@@ -1,4 +1,5 @@
 from urllib import response
+import calendar
 import requests
 from datetime import datetime, timedelta
 from docx import Document
@@ -22,7 +23,21 @@ BEARER_TOKEN = os.getenv('KIMAI_API_TOKEN')
 OUTPUT_DIR = os.getenv('OUTPUT_DIR', '/app/output')
 USERNAME = "admin"
 HOURLY_RATE = 350  # Kč za hodinu
-ROUNDING_MINUTES = 15  # účtuje se každá započatá čtvrthodina
+ROUNDING_MINUTES = 15
+
+# Způsoby zaokrouhlení nabízené v UI: klíč -> (název, popis)
+ROUNDING_MODES = {
+    'up': (
+        'Nahoru po záznamech',
+        'Délka každého záznamu se zaokrouhlí nahoru na započatou čtvrthodinu.',
+    ),
+    'settlement': (
+        'S měsíčním vyrovnáním',
+        'Začátek i konec se zaokrouhlí dolů na čtvrthodinu (od 55. minuty na celou hodinu) '
+        'a chybějící minuty se přičtou jedním řádkem na konci výkazu.',
+    ),
+}
+DEFAULT_ROUNDING_MODE = 'up'
 
 # Identifikační údaje reportu — plní se z env (na serveru), v kódu jsou jen neutrální zástupné hodnoty
 WORKER_FULLNAME = os.getenv('REPORT_WORKER_FULLNAME', 'Jméno Příjmení')
@@ -48,6 +63,13 @@ CZECH_MONTHS = {
 }
 
 
+def get_sign_date(data):
+    """Datum podpisu = poslední den vykazovaného měsíce (stejného jako v nadpisu)."""
+    first = data[0]["Date"]
+    last_day = calendar.monthrange(first.year, first.month)[1]
+    return first.replace(day=last_day).strftime('%d.%m.%Y')
+
+
 def activity_matches_project(activity):
     if activity.get('visible') is not True:
         return False
@@ -55,7 +77,11 @@ def activity_matches_project(activity):
 
 
 class ApiScraperFromKimai:
-    def __init__(self, base_url: str, api_key: str, username: str):
+    def __init__(self, base_url: str, api_key: str, username: str,
+                 rounding_mode: str = DEFAULT_ROUNDING_MODE):
+        if rounding_mode not in ROUNDING_MODES:
+            raise ValueError(f"Neznámý způsob zaokrouhlení: {rounding_mode}")
+        self.rounding_mode = rounding_mode
         self.base_url = base_url
         self.api_key = api_key
         self.username = username
@@ -129,7 +155,27 @@ class ApiScraperFromKimai:
         # Seřadit záznamy od nejstaršího po nejmladší
         records.sort()
 
-        filtered = []
+        if self.rounding_mode == 'settlement':
+            filtered = self._round_with_settlement(records)
+        else:
+            filtered = self._round_up(records)
+
+        print("Zpracování dokončeno.")
+        return filtered
+
+    @staticmethod
+    def _make_row(date, from_time, to_time):
+        total_minutes = int((to_time - from_time).total_seconds() // 60)
+        return {
+            "Date": date,
+            "From": from_time.strftime("%H:%M"),
+            "To": to_time.strftime("%H:%M"),
+            "Duration": f"{total_minutes // 60}:{total_minutes % 60:02d}"
+        }
+
+    def _round_up(self, records):
+        """Každý záznam zvlášť nahoru na započatou čtvrthodinu."""
+        rows = []
         previous_end = previous_rounded_end = None
         for begin_dt, end_dt in records:
             from_time, to_time = self.round_record(begin_dt, end_dt)
@@ -138,17 +184,34 @@ class ApiScraperFromKimai:
                 to_time += previous_rounded_end - from_time
                 from_time = previous_rounded_end
             previous_end, previous_rounded_end = end_dt, to_time
+            rows.append(self._make_row(begin_dt, from_time, to_time))
+        return rows
 
-            total_minutes = int((to_time - from_time).total_seconds() // 60)
-            filtered.append({
-                "Date": begin_dt,
-                "From": from_time.strftime("%H:%M"),
-                "To": to_time.strftime("%H:%M"),
-                "Duration": f"{total_minutes // 60}:{total_minutes % 60:02d}"
-            })
+    def _round_with_settlement(self, records):
+        """Zaokrouhlí začátek i konec a ztracené minuty přičte jedním řádkem na konci."""
+        rows = []
+        difference = 0
+        for begin_dt, end_dt in records:
+            from_time = self.round_time(begin_dt)
+            to_time = self.round_time(end_dt)
+            difference += int(((end_dt - begin_dt) - (to_time - from_time)).total_seconds() // 60)
+            rows.append(self._make_row(begin_dt, from_time, to_time))
 
-        print("Zpracování dokončeno.")
-        return filtered
+        # Záporný rozdíl = zaokrouhlením se nic neztratilo, není co přičítat
+        if difference > 0:
+            hours, minutes = divmod(difference, 60)
+            settlement = timedelta(hours=hours, minutes=45) if minutes < 45 else timedelta(hours=hours + 1)
+            now = datetime.now()
+            noon = now.replace(hour=12, minute=0, second=0, microsecond=0)
+            rows.append(self._make_row(now, noon, noon + settlement))
+        return rows
+
+    @staticmethod
+    def round_time(time):
+        """Dolů na čtvrthodinu, od 55. minuty nahoru na celou hodinu."""
+        if time.minute >= 55:
+            return time + timedelta(minutes=60 - time.minute)
+        return time - timedelta(minutes=time.minute % ROUNDING_MINUTES)
 
     @staticmethod
     def round_record(begin_dt, end_dt):
@@ -176,12 +239,7 @@ class DocumentGenerator:
         heading_month = CZECH_MONTHS[self.data[0]["Date"].month]
         doc_year = self.data[0]["Date"].year
 
-        today = datetime.now()
-        if os.getenv('SMTP_TO_OVERRIDE'):
-            sign_date = today.strftime('%d.%m.%Y')
-        else:
-            first_of_this_month = today.replace(day=1)
-            sign_date = (first_of_this_month - timedelta(days=1)).strftime('%d.%m.%Y')
+        sign_date = get_sign_date(self.data)
 
         doc = Document()
 

@@ -85,6 +85,7 @@
         input[type="number"],
         input[type="time"],
         input[type="email"],
+        input[type="date"],
         select {
             width: 100%;
             padding: 10px;
@@ -96,6 +97,7 @@
         input[type="number"]:focus,
         input[type="time"]:focus,
         input[type="email"]:focus,
+        input[type="date"]:focus,
         select:focus {
             outline: none;
             border-color: #667eea;
@@ -423,6 +425,137 @@
             margin-top: 30px;
             margin-bottom: 30px;
         }
+
+        .period {
+            background: #f5f5f5;
+            padding: 15px;
+            border-radius: 5px;
+            margin-bottom: 15px;
+        }
+
+        .period-tabs {
+            display: flex;
+            gap: 6px;
+            margin-bottom: 12px;
+        }
+
+        .period-tabs button,
+        .month-stepper button {
+            padding: 8px 10px;
+            background: white;
+            color: #333;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            font-size: 13px;
+            cursor: pointer;
+        }
+
+        .period-tabs button {
+            flex: 1;
+        }
+
+        .period-tabs button:hover,
+        .month-stepper button:hover:not(:disabled) {
+            border-color: #667eea;
+        }
+
+        .period-tabs button[aria-pressed="true"] {
+            background: #667eea;
+            border-color: #667eea;
+            color: white;
+            font-weight: 600;
+        }
+
+        .month-stepper {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .month-stepper button {
+            width: 44px;
+        }
+
+        .month-stepper button:disabled {
+            opacity: 0.35;
+            cursor: default;
+        }
+
+        .month-stepper span {
+            flex: 1;
+            text-align: center;
+            font-size: 16px;
+            font-weight: 600;
+            color: #333;
+        }
+
+        .period-range {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .period-range > div {
+            flex: 1 1 130px;
+        }
+
+        .period [hidden] {
+            display: none;
+        }
+
+        .period-hint {
+            font-size: 13px;
+            color: #666;
+            margin-top: 10px;
+            text-align: center;
+        }
+
+        .period-hint.invalid {
+            color: #c0392b;
+        }
+
+        .more-options {
+            margin-top: 18px;
+            font-size: 13px;
+            color: #666;
+        }
+
+        .more-options summary {
+            cursor: pointer;
+            width: fit-content;
+        }
+
+        .more-options fieldset {
+            border: none;
+            margin-top: 12px;
+        }
+
+        .more-options legend {
+            color: #333;
+            font-weight: 500;
+            margin-bottom: 8px;
+        }
+
+        .rounding-option {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+            margin-bottom: 10px;
+            font-size: 13px;
+            font-weight: 400;
+            cursor: pointer;
+        }
+
+        .rounding-option input {
+            margin-top: 2px;
+        }
+
+        .rounding-option small {
+            display: block;
+            color: #666;
+            font-size: 12px;
+            margin-top: 2px;
+        }
     </style>
 </head>
 <body>
@@ -473,29 +606,50 @@
                     <button class="btn-primary" onclick="saveConfig()">💾 Uložit nastavení</button>
                     <button class="btn-secondary" onclick="testConnection()">🔗 Test připojení</button>
                 </div>
+
+                <details class="more-options">
+                    <summary>Další možnosti</summary>
+                    <fieldset>
+                        <legend>Způsob zaokrouhlení</legend>
+                        {% for key, (name, description) in rounding_modes.items() %}
+                        <label class="rounding-option">
+                            <input type="radio" name="roundingMode" value="{{ key }}"
+                                   onchange="saveRounding(this.value)"
+                                   {% if key == config.rounding_mode %}checked{% endif %}>
+                            <span>{{ name }}<small>{{ description }}</small></span>
+                        </label>
+                        {% endfor %}
+                    </fieldset>
+                </details>
             </div>
 
             <!-- Ovládání -->
             <div class="card">
                 <h2>🚀 Akce</h2>
 
-                <div class="form-group" style="background:#f5f5f5;padding:12px;border-radius:5px;margin-bottom:15px;">
-                    <label style="margin-bottom:8px;">Období reportu (nepovinné — prázdné = minulý měsíc):</label>
-                    <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">
-                        <input type="month" id="periodMonth" onchange="fillDatesFromMonth()" style="flex:1;">
-                        <button type="button" class="btn-secondary btn-small" onclick="clearPeriod()">Vymazat</button>
+                <div class="period" role="group" aria-label="Období reportu">
+                    <label>Období reportu:</label>
+                    <div class="period-tabs">
+                        <button type="button" id="tabPrevious" onclick="selectMonth(-1)">Minulý měsíc</button>
+                        <button type="button" id="tabCurrent" onclick="selectMonth(0)">Tento měsíc</button>
+                        <button type="button" id="tabCustom" onclick="selectCustomPeriod()">Vlastní</button>
                     </div>
-                    <div style="display:flex;gap:8px;">
-                        <div style="flex:1;">
-                            <label style="font-size:12px;">Od:</label>
-                            <input type="date" id="periodStart">
+                    <div class="month-stepper" id="monthStepper">
+                        <button type="button" onclick="selectMonth(monthOffset - 1)" aria-label="O měsíc zpět">◀</button>
+                        <span id="monthLabel" aria-live="polite"></span>
+                        <button type="button" id="monthNext" onclick="selectMonth(monthOffset + 1)" aria-label="O měsíc vpřed">▶</button>
+                    </div>
+                    <div class="period-range" id="periodRange" hidden>
+                        <div>
+                            <label for="periodStart">Od:</label>
+                            <input type="date" id="periodStart" onchange="updatePeriod()">
                         </div>
-                        <div style="flex:1;">
-                            <label style="font-size:12px;">Do:</label>
-                            <input type="date" id="periodEnd">
+                        <div>
+                            <label for="periodEnd">Do:</label>
+                            <input type="date" id="periodEnd" onchange="updatePeriod()">
                         </div>
                     </div>
-                    <p id="periodHint" style="font-size:12px;color:#666;margin-top:8px;">Teď: minulý měsíc (výchozí)</p>
+                    <p id="periodHint" class="period-hint" aria-live="polite"></p>
                 </div>
 
                 <button class="btn-success" style="width: 100%; margin-bottom: 10px; padding: 15px;" onclick="sendReportNow()">
@@ -542,6 +696,9 @@
                 document.getElementById('scheduleTime').value = config.schedule_time;
                 document.getElementById('hourlyRate').value = config.hourly_rate;
                 document.getElementById('enableSchedule').checked = config.enabled;
+
+                savedRounding = config.rounding_mode;
+                document.querySelector(`input[name="roundingMode"][value="${savedRounding}"]`).checked = true;
 
                 displayRecipients(config.recipients);
             } catch (error) {
@@ -650,51 +807,107 @@
             }
         }
 
-        // Období — pomocné funkce
-        function getPeriod() {
+        // Způsob zaokrouhlení — ukládá se hned po výběru
+        let savedRounding = document.querySelector('input[name="roundingMode"]:checked').value;
+
+        async function saveRounding(mode) {
+            try {
+                const response = await fetch('/api/rounding', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ rounding_mode: mode })
+                });
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error);
+                savedRounding = mode;
+                showAlert('✓ Způsob zaokrouhlení uložen', 'success');
+            } catch (error) {
+                document.querySelector(`input[name="roundingMode"][value="${savedRounding}"]`).checked = true;
+                showAlert('Zaokrouhlení se nepodařilo uložit: ' + error.message, 'error');
+            }
+        }
+
+        // Období — datumy v polích Od/Do platí vždy, měsíc je jen vyplní
+        let monthOffset = -1; // vůči aktuálnímu měsíci
+        let customPeriod = false;
+
+        function toIsoDate(date) {
+            const month = String(date.getMonth() + 1).padStart(2, '0');
+            return `${date.getFullYear()}-${month}-${String(date.getDate()).padStart(2, '0')}`;
+        }
+
+        function formatDate(iso) {
+            const [year, month, day] = iso.split('-').map(Number);
+            return `${day}. ${month}. ${year}`;
+        }
+
+        function selectMonth(offset) {
+            const now = new Date();
+            monthOffset = Math.min(offset, 0);
+            customPeriod = false;
+            const first = new Date(now.getFullYear(), now.getMonth() + monthOffset, 1);
+            const last = new Date(now.getFullYear(), now.getMonth() + monthOffset + 1, 0);
+            document.getElementById('periodStart').value = toIsoDate(first);
+            document.getElementById('periodEnd').value = toIsoDate(last);
+            document.getElementById('monthLabel').textContent =
+                first.toLocaleDateString('cs-CZ', { month: 'long', year: 'numeric' });
+            updatePeriod();
+        }
+
+        function selectCustomPeriod() {
+            customPeriod = true;
+            updatePeriod();
+        }
+
+        function periodError() {
             const start = document.getElementById('periodStart').value;
             const end = document.getElementById('periodEnd').value;
-            if (start && end) return { start, end };
+            if (!start || !end) return 'Vyplň datum od i do';
+            if (start > end) return 'Datum „od“ je až po datu „do“';
             return null;
         }
 
-        function periodQuery() {
-            const p = getPeriod();
-            return p ? `?start=${p.start}&end=${p.end}` : '';
-        }
+        function updatePeriod() {
+            document.getElementById('tabPrevious').setAttribute('aria-pressed', !customPeriod && monthOffset === -1);
+            document.getElementById('tabCurrent').setAttribute('aria-pressed', !customPeriod && monthOffset === 0);
+            document.getElementById('tabCustom').setAttribute('aria-pressed', customPeriod);
+            document.getElementById('monthStepper').hidden = customPeriod;
+            document.getElementById('periodRange').hidden = !customPeriod;
+            document.getElementById('monthNext').disabled = monthOffset === 0;
 
-        function fillDatesFromMonth() {
-            const val = document.getElementById('periodMonth').value; // YYYY-MM
-            if (!val) return;
-            const [year, month] = val.split('-').map(Number);
-            const first = `${val}-01`;
-            const lastDay = new Date(year, month, 0).getDate();
-            const last = `${val}-${String(lastDay).padStart(2, '0')}`;
-            document.getElementById('periodStart').value = first;
-            document.getElementById('periodEnd').value = last;
-            updatePeriodHint();
-        }
-
-        function clearPeriod() {
-            document.getElementById('periodMonth').value = '';
-            document.getElementById('periodStart').value = '';
-            document.getElementById('periodEnd').value = '';
-            updatePeriodHint();
-        }
-
-        function updatePeriodHint() {
-            const p = getPeriod();
             const hint = document.getElementById('periodHint');
-            hint.textContent = p ? `Teď: ${p.start} až ${p.end}` : 'Teď: minulý měsíc (výchozí)';
+            const error = periodError();
+            hint.classList.toggle('invalid', Boolean(error));
+            if (error) {
+                hint.textContent = error;
+                return;
+            }
+            const start = document.getElementById('periodStart').value;
+            const end = document.getElementById('periodEnd').value;
+            hint.textContent = `${formatDate(start)} – ${formatDate(end)}`;
+            if (start.slice(0, 7) !== end.slice(0, 7)) {
+                hint.textContent += ' · víc měsíců, v nadpisu výkazu bude jen měsíc prvního záznamu';
+            }
+        }
+
+        // Vrátí zvolené období, nebo null a upozorní na chybu
+        function getPeriod() {
+            const error = periodError();
+            if (error) {
+                showAlert(error, 'error');
+                return null;
+            }
+            return {
+                start: document.getElementById('periodStart').value,
+                end: document.getElementById('periodEnd').value
+            };
         }
 
         // Odešli report teď
         async function sendReportNow() {
             const p = getPeriod();
-            const confirmMsg = p
-                ? `Opravdu odeslat report za období ${p.start} až ${p.end}?`
-                : 'Opravdu chceš nyní odeslat report za minulý měsíc?';
-            if (!confirm(confirmMsg)) return;
+            if (!p) return;
+            if (!confirm(`Opravdu odeslat report za období ${formatDate(p.start)} – ${formatDate(p.end)}?`)) return;
 
             const btn = event.target;
             btn.disabled = true;
@@ -704,7 +917,7 @@
                 const response = await fetch('/api/send-report', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(p || {})
+                    body: JSON.stringify(p)
                 });
                 const result = await response.json();
 
@@ -765,12 +978,14 @@
 
         // Zobraz náhled dat
         async function loadPreview() {
+            const p = getPeriod();
+            if (!p) return;
             const btn = event.target;
             btn.disabled = true;
             btn.textContent = 'Načítám...';
 
             try {
-                const response = await fetch('/api/preview' + periodQuery());
+                const response = await fetch(`/api/preview?start=${p.start}&end=${p.end}`);
                 const result = await response.json();
 
                 if (response.ok && result.data.length > 0) {
@@ -803,12 +1018,14 @@
 
         // Zobraz finální report
         async function loadFullPreview() {
+            const p = getPeriod();
+            if (!p) return;
             const btn = event.target;
             btn.disabled = true;
             btn.textContent = 'Generuji náhled...';
 
             try {
-                const response = await fetch('/api/preview-full' + periodQuery());
+                const response = await fetch(`/api/preview-full?start=${p.start}&end=${p.end}`);
                 const result = await response.json();
 
                 if (response.ok) {
@@ -923,11 +1140,12 @@
 
         // Init
         window.addEventListener('load', () => {
+            selectMonth(-1);
             loadConfig();
             loadHistory();
         });
 
-        // Umožni Enter na inputu pro email + sleduj změnu období
+        // Umožni Enter na inputu pro email
         document.addEventListener('DOMContentLoaded', () => {
             const input = document.getElementById('newRecipient');
             if (input) {
@@ -935,10 +1153,6 @@
                     if (e.key === 'Enter') addRecipient();
                 });
             }
-            ['periodStart', 'periodEnd'].forEach(id => {
-                const el = document.getElementById(id);
-                if (el) el.addEventListener('change', updatePeriodHint);
-            });
         });
     </script>
 </body>

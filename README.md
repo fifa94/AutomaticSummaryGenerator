@@ -10,7 +10,10 @@ Webová aplikace pro správu a odesílání automatických měsíčních výkaz�
 - 👥 **Správa příjemců** - Přidávejte/odebírejte emailové adresy
 - 💰 **Hodinová sazba** - Nastavit si cenu za hodinu práce
 - 📜 **Historie** - Přehled všech odeslaných reportů
-- 🔄 **Zaokrouhlení** - Délka každého záznamu se zaokrouhlí nahoru na započatou čtvrthodinu
+- 🗓️ **Volba období** - Minulý/tento měsíc, listování po měsících nebo vlastní rozsah
+- 🔄 **Zaokrouhlení** - Na čtvrthodiny, způsob se volí v *Nastavení → Další možnosti*:
+  - *Nahoru po záznamech* (výchozí) - délka každého záznamu nahoru na započatou čtvrthodinu
+  - *S měsíčním vyrovnáním* - začátek i konec dolů na čtvrthodinu, chybějící minuty jedním řádkem na konci
 
 ## Tech Stack
 
@@ -83,6 +86,7 @@ SMTP_TO=prijem@example.com
 - `GET /` - Hlavní stránka
 - `GET /api/config` - Načti konfiguraci
 - `POST /api/config` - Ulož konfiguraci
+- `POST /api/rounding` - Ulož způsob zaokrouhlení
 - `GET /api/preview` - Náhled dat z Kimai
 - `GET /api/preview-full` - Kompletní HTML náhled reportu
 - `POST /api/send-report` - Odešli report

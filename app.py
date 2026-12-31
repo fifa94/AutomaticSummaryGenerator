@@ -1,6 +1,6 @@
 from flask import Flask, render_template, request, jsonify
 from flask_cors import CORS
-from datetime import datetime, timedelta
+from datetime import datetime
 import os
 import requests
 from dotenv import load_dotenv, find_dotenv
@@ -9,11 +9,11 @@ from ApiScraperFromKimai import (
     ApiScraperFromKimai, DocumentGenerator, SendEmail,
     WORKER_FULLNAME, WORKER_SIGNNAME, EMPLOYER_NAME, SUPERVISOR_NAME,
     AGREEMENT_NO, AGREEMENT_DATE, REPORT_CITY,
-    PROJECT_TITLE, activity_matches_project,
+    PROJECT_TITLE, ROUNDING_MODES, activity_matches_project, get_sign_date,
 )
 from database import (
     get_config, save_config, get_report_history, add_report_history,
-    has_successful_send_this_month,
+    has_successful_send_this_month, save_rounding_mode,
 )
 
 load_dotenv(find_dotenv())
@@ -85,9 +85,11 @@ def duration_to_hours(dur: str) -> float:
     return int(hours) + (int(minutes) / 60)
 
 def parse_period(start_str, end_str):
-    """Z řetězců YYYY-MM-DD vrátí (start_date, end_date) nebo (None, None)."""
-    if not start_str or not end_str:
+    """Z řetězců YYYY-MM-DD vrátí (start_date, end_date), bez zadání (None, None)."""
+    if not start_str and not end_str:
         return None, None
+    if not start_str or not end_str:
+        raise ValueError('Zadej začátek i konec období')
     start = datetime.strptime(start_str, '%Y-%m-%d').date()
     end = datetime.strptime(end_str, '%Y-%m-%d').date()
     if start > end:
@@ -114,7 +116,7 @@ def generate_and_send_report(period_start=None, period_end=None):
         add_report_history(config['recipients'], 'failed', error_message='Nelze se připojit k Kimai')
         return False, 'Nelze se připojit k Kimai'
 
-    scraper = ApiScraperFromKimai(active_host, BEARER_TOKEN, 'admin')
+    scraper = ApiScraperFromKimai(active_host, BEARER_TOKEN, 'admin', config['rounding_mode'])
     data = scraper.process_timesheets(period_start=period_start, period_end=period_end)
 
     if not data:
@@ -185,7 +187,8 @@ def index():
     """Hlavní stránka."""
     config = get_config()
     history = get_report_history(10)
-    return render_template('index.html', config=config, history=history)
+    return render_template('index.html', config=config, history=history,
+                           rounding_modes=ROUNDING_MODES)
 
 @app.route('/api/config', methods=['GET'])
 def get_config_api():
@@ -215,6 +218,16 @@ def save_config_api():
 
     return jsonify({'success': True, 'message': 'Konfigurace uložena'})
 
+@app.route('/api/rounding', methods=['POST'])
+def save_rounding_api():
+    """Uloží způsob zaokrouhlení; platí pro náhledy, ruční i automatické odeslání."""
+    data = request.get_json(silent=True) or {}
+    mode = data.get('rounding_mode')
+    if mode not in ROUNDING_MODES:
+        return jsonify({'error': 'Neznámý způsob zaokrouhlení'}), 400
+    save_rounding_mode(mode)
+    return jsonify({'success': True, 'rounding_mode': mode})
+
 @app.route('/api/preview', methods=['GET'])
 def preview_report():
     """Vrátí data pro náhled."""
@@ -224,7 +237,7 @@ def preview_report():
         if not active_host:
             return jsonify({'error': 'Nelze se připojit k Kimai'}), 500
 
-        scraper = ApiScraperFromKimai(active_host, BEARER_TOKEN, 'admin')
+        scraper = ApiScraperFromKimai(active_host, BEARER_TOKEN, 'admin', get_config()['rounding_mode'])
         data = scraper.process_timesheets(period_start=period_start, period_end=period_end)
 
         if not data:
@@ -254,7 +267,7 @@ def preview_full_report():
         if not active_host:
             return jsonify({'error': 'Nelze se připojit k Kimai'}), 500
 
-        scraper = ApiScraperFromKimai(active_host, BEARER_TOKEN, 'admin')
+        scraper = ApiScraperFromKimai(active_host, BEARER_TOKEN, 'admin', config['rounding_mode'])
         data = scraper.process_timesheets(period_start=period_start, period_end=period_end)
 
         if not data:
@@ -262,16 +275,7 @@ def preview_full_report():
 
         heading_month = CZECH_MONTHS[data[0]["Date"].month]
         doc_year = data[0]["Date"].year
-        report_month = data[0]["Date"].month
-        report_year = data[0]["Date"].year
-
-        if report_month == 12:
-            last_day_of_month = datetime(report_year, 12, 31)
-        else:
-            first_of_next = datetime(report_year, report_month + 1, 1)
-            last_day_of_month = first_of_next - timedelta(days=1)
-
-        sign_date = last_day_of_month.strftime('%d.%m.%Y')
+        sign_date = get_sign_date(data)
 
         worked_hours = 0
         table_rows = ""

@@ -1,5 +1,5 @@
 # filepath: c:\Users\srame\Documents\Coding\AutomaticSummaryGenerator\CsvLoader.py
-import pandas as pd
+import pandas as pd  # není v requirements.txt (aplikace ho nepotřebuje): pip install pandas==2.3.3
 from docx import Document
 from docx.shared import Pt, RGBColor
 

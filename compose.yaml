@@ -3,6 +3,13 @@ services:
     image: fifa94/kimai-report:latest
     container_name: kimai-report
     restart: unless-stopped
+    # Pojistky, aby kontejner nemohl zatížit server (běžně bere cca 40 MB RAM)
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: 1m
+        max-file: "2"
     ports:
       - "5000:5000"
     env_file:

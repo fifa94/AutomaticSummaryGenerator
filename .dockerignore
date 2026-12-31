@@ -13,6 +13,9 @@ venv/
 .DS_Store
 .idea/
 
+# Samostatný skript, aplikace ho nepoužívá (potřebuje pandas)
+CsvLoader.py
+
 # Citlivá data a výstupy — nikdy nepéct do image
 output/
 *.docx

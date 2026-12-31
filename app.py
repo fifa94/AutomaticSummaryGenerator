@@ -221,21 +221,32 @@ def seed_config_from_env():
                     recipients, config['enabled'], config['hourly_rate'])
         print(f"Konfigurace předvyplněna z env SMTP_TO: {recipients}")
 
-def scheduled_check():
-    """Spouští se každou minutu; odešle report v nastavený den a čas."""
+scheduler = BackgroundScheduler(timezone='Europe/Prague')
+
+def parse_schedule_time(value):
+    """Z 'HH:MM' vrátí (hodina, minuta), jinak ValueError."""
+    parsed = datetime.strptime(value, '%H:%M')
+    return parsed.hour, parsed.minute
+
+def schedule_report():
+    """Naplánuje odeslání na den a čas z konfigurace; volá se při startu a po uložení nastavení."""
     config = get_config()
-    if not config['enabled']:
-        return
-    now = datetime.now()
-    if now.day != config['schedule_day']:
-        return
-    if now.strftime('%H:%M') != config['schedule_time']:
+    hour, minute = parse_schedule_time(config['schedule_time'])
+    # Hodinová tolerance: krátké zpoždění plánovače nesmí připravit o celý měsíc
+    scheduler.add_job(send_scheduled_report, 'cron', id='monthly_report', replace_existing=True,
+                      day=config['schedule_day'], hour=hour, minute=minute, misfire_grace_time=3600)
+    print(f"Odeslání naplánováno na {config['schedule_day']}. den v měsíci v {config['schedule_time']}"
+          f"{'' if config['enabled'] else ' (automatické odesílání je vypnuté)'}.")
+
+def send_scheduled_report():
+    """Odešle report za minulý měsíc, pokud je odesílání povolené a report ještě neodešel."""
+    if not get_config()['enabled']:
         return
     start, end = ApiScraperFromKimai.resolve_period()
     if was_period_sent(start, end):
         print(f"Report za {start:%d.%m.%Y} – {end:%d.%m.%Y} už byl odeslán — přeskakuji.")
         return
-    print(f"Plánované odeslání reportu v {now.strftime('%d.%m.%Y %H:%M')}")
+    print(f"Plánované odeslání reportu v {datetime.now():%d.%m.%Y %H:%M}")
     success, message = generate_and_send_report(start, end)
     print(f"Výsledek plánovaného odeslání: {success} — {message}")
 
@@ -265,6 +276,11 @@ def save_config_api():
     if schedule_day < 1 or schedule_day > 31:
         return jsonify({'error': 'Den musí být 1-31'}), 400
 
+    try:
+        parse_schedule_time(schedule_time)
+    except ValueError:
+        return jsonify({'error': 'Zadej platný čas odesílání'}), 400
+
     if not recipients:
         return jsonify({'error': 'Musí být zadán alespoň jeden příjemce'}), 400
 
@@ -272,6 +288,7 @@ def save_config_api():
         return jsonify({'error': 'Hodinová sazba musí být větší než 0'}), 400
 
     save_config(schedule_day, schedule_time, recipients, enabled, hourly_rate)
+    schedule_report()
 
     return jsonify({'success': True, 'message': 'Konfigurace uložena'})
 
@@ -601,10 +618,11 @@ def history():
 if __name__ == '__main__':
     seed_config_from_env()
 
-    scheduler = BackgroundScheduler(timezone='Europe/Prague')
-    scheduler.add_job(scheduled_check, 'cron', minute='*', id='monthly_report_check')
     scheduler.start()
-    print("Scheduler spuštěn — kontroluje odeslání každou minutu.")
+    try:
+        schedule_report()
+    except ValueError:
+        print("Neplatný čas odesílání v nastavení — automatické odesílání nebude fungovat, ulož nastavení znovu.")
 
     debug = os.getenv('FLASK_DEBUG', 'false').lower() in ('1', 'true', 'yes')
     app.run(debug=debug, host='0.0.0.0', port=5000, use_reloader=False)

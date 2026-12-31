@@ -1,6 +1,8 @@
 from flask import Flask, render_template, request, jsonify
 from flask_cors import CORS
 from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
 import os
 import requests
 from dotenv import load_dotenv, find_dotenv
@@ -62,6 +64,17 @@ CZECH_MONTHS = {
     11: 'listopad',
     12: 'prosinec'
 }
+
+def get_version():
+    """Verze = čas sestavení image (soubor BUILD_TIME vzniká v Dockerfile)."""
+    try:
+        build_time = (Path(__file__).parent / 'BUILD_TIME').read_text().strip()
+    except FileNotFoundError:
+        return 'vývojová'
+    built = datetime.fromisoformat(build_time).astimezone(ZoneInfo('Europe/Prague'))
+    return f'{built.day}. {built.month}. {built.year} {built:%H:%M:%S}'
+
+APP_VERSION = get_version()
 
 def is_host_reachable(url, timeout=3):
     import requests
@@ -232,7 +245,7 @@ def index():
     config = get_config()
     history = get_report_history(10)
     return render_template('index.html', config=config, history=history,
-                           rounding_modes=ROUNDING_MODES)
+                           rounding_modes=ROUNDING_MODES, version=APP_VERSION)
 
 @app.route('/api/config', methods=['GET'])
 def get_config_api():

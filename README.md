@@ -16,6 +16,10 @@ Webová aplikace pro správu a odesílání automatických měsíčních výkaz�
   - *S měsíčním vyrovnáním* - začátek i konec dolů na čtvrthodinu, chybějící minuty jedním řádkem na konci vykazovaného měsíce
   - *Nahoru po záznamech* - délka každého záznamu nahoru na započatou čtvrthodinu
 
+## Verze
+
+V hlavičce stránky je verze = čas sestavení Docker image. Po `docker compose pull && docker compose up -d` se musí změnit. Při spuštění mimo Docker se ukáže „vývojová“.
+
 ## Tech Stack
 
 - **Backend**: Flask (Python 3.12)
